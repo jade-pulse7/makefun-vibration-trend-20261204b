@@ -120,6 +120,40 @@ def tail_only_departure(at, av):
     return (at[-1] - (at[last_low] + at[last_low + 1]) / 2.0) < 7
 
 
+def two_line_split(at, av):
+    """Least-squares two-segment breakpoint: the day the slope changes most."""
+    n = len(av)
+    if n < 14:
+        return None
+    x = at
+    sx = [0.0]*(n+1); sy = [0.0]*(n+1); sxx=[0.0]*(n+1); sxy=[0.0]*(n+1)
+    for i in range(n):
+        xi = x[i] - x[0]; yi = av[i]
+        sx[i+1] = sx[i] + xi; sy[i+1] = sy[i] + yi
+        sxx[i+1] = sxx[i] + xi*xi; sxy[i+1] = sxy[i] + xi*yi
+    def sse(a, b_):
+        m = b_ - a
+        if m < 2:
+            return float('inf')
+        SX = sx[b_]-sx[a]; SY = sy[b_]-sy[a]
+        SXX = sxx[b_]-sxx[a]; SXY = sxy[b_]-sxy[a]
+        den = m*SXX - SX*SX
+        if den <= 1e-12:
+            return float('inf')
+        sl = (m*SXY - SX*SY)/den
+        ic = (SY - sl*SX)/m
+        out = 0.0
+        for i in range(a, b_):
+            xi = x[i]-x[0]; d = av[i] - (ic + sl*xi)
+            out += d*d
+        return out
+    best = (float('inf'), None)
+    for k in range(6, n-6):
+        c = sse(0, k) + sse(k, n)
+        if c < best[0]:
+            best = (c, k)
+    return at[best[1]] if best[1] is not None else None
+
 def classify(ts, vs):
     if not vs:
         return {"label": "insufficient_data", "onset_time": None}
@@ -166,7 +200,11 @@ def classify(ts, vs):
         # A climb keeps moving after it starts (0.35 of its level over the segment); a step holds.
         rise = drift_ratio(at[k:], av[k:]) if k is not None else drift_ratio(at, av)
         if rise > 0.35 and on_first is not None:
-            return tail_gate("sustained_rise", on_first, at)
+            # A climb's onset is the earlier of the held departure and the two-line breakpoint:
+            # a slow ramp crosses the held level late, the breakpoint catches where it bent.
+            two = two_line_split(at, av)
+            on_rise = on_first if two is None else min(on_first, two)
+            return tail_gate("sustained_rise", on_rise, at)
         on = on_step if on_step is not None else on_first
         if on is not None:
             return tail_gate("step_stable", on, at)
@@ -192,6 +230,8 @@ def main():
             ans = {"label": "insufficient_data", "onset_time": None}
         with open(os.path.join(OUT_DIR, stem + ".out"), "w", encoding="utf-8") as f:
             f.write(json.dumps(ans) + "\n")
+
+
 
 
 main()
