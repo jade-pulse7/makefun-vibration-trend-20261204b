@@ -11,25 +11,30 @@ def med(xs):
     return S.median(xs) if xs else 0.0
 
 
-def active(ts, vs):
-    # Inactive floor readings sit far below the operating level; the median of the
-    # whole series is set by the readings that carry the baseline.
+def robust_sigma(xs):
+    m = med(xs)
+    return 1.4826 * med([abs(x - m) for x in xs])
+
+
+def live_readings(ts, vs):
+    """Drop inactive floor readings: the operating level, not the floor, sets the median."""
     cut = 0.25 * med(vs)
     return [(t, v) for t, v in zip(ts, vs) if v > 0 and v >= cut]
 
 
-def split_cost(av, k, pre2, pre1, tot2, tot1, n):
-    # SSE of a two-level (piecewise constant) fit split at k, from prefix sums.
-    o2 = tot2 - pre2[k]
-    o1 = tot1 - pre1[k]
+def split_sse(av, k, pre2, pre1, tot2, tot1, n):
+    """SSE of a two-level step fit split at k, from prefix sums."""
     c = pre2[k] - pre1[k] * pre1[k] / k if k else 0.0
     m = n - k
     if m:
+        o2 = tot2 - pre2[k]
+        o1 = tot1 - pre1[k]
         c += o2 - o1 * o1 / m
     return c
 
 
-def best_split(at, av):
+def step_point(at, av):
+    """Index of the least-squares two-level split, or None when the series is too short."""
     n = len(av)
     if n < 14:
         return None
@@ -38,15 +43,16 @@ def best_split(at, av):
     for i, y in enumerate(av):
         p1[i + 1] = p1[i] + y
         p2[i + 1] = p2[i] + y * y
-    best = (float("inf"), None)
+    best, arg = float("inf"), None
     for k in range(6, n - 6):
-        c = split_cost(av, k, p2, p1, p2[n], p1[n], n)
-        if c < best[0] - 1e-12:
-            best = (c, k)
-    return best[1]
+        c = split_sse(av, k, p2, p1, p2[n], p1[n], n)
+        if c < best - 1e-12:
+            best, arg = c, k
+    return arg
 
 
-def slope_ratio(at, av):
+def drift_ratio(at, av):
+    """Least-squares rise over the segment as a fraction of its mean level."""
     n = len(av)
     if n < 6:
         return 0.0
@@ -56,28 +62,31 @@ def slope_ratio(at, av):
     den = sum((x - mx) ** 2 for x in xs)
     if den <= 0 or my <= 0:
         return 0.0
-    sl = sum((x - mx) * (y - my) for x, y in zip(xs, av)) / den
-    return sl * (xs[-1] - xs[0]) / my
+    slope = sum((x - mx) * (y - my) for x, y in zip(xs, av)) / den
+    return slope * (xs[-1] - xs[0]) / my
 
 
-def sig_of(xs):
-    m = med(xs)
-    d = med([abs(x - m) for x in xs])
-    return 1.4826 * d
-
-
-def first_hold(at, av, thr, run=4):
-    n = len(av)
-    for i in range(n):
-        if av[i] > thr and med(av[i:i + run]) > thr:
+def departs(at, av, level, run=4):
+    """First reading whose following run stays above the level: a held departure, not a glitch."""
+    for i in range(len(av)):
+        if av[i] > level and med(av[i:i + run]) > level:
             return at[i]
     return None
+
+
+def tail_gate(label, onset, at):
+    # Rule C: a departure seen only in the last few readings is not a confirmed change.
+    post = [t for t in at if t >= onset]
+    pre = [t for t in at if t < onset]
+    if 2 <= len(post) <= 5 and pre and (at[-1] - (pre[-1] + post[0]) / 2.0) < 7:
+        return {"label": "insufficient_data", "onset_time": None}
+    return {"label": label, "onset_time": onset}
 
 
 def classify(ts, vs):
     if not vs:
         return {"label": "insufficient_data", "onset_time": None}
-    act = active(ts, vs)
+    act = live_readings(ts, vs)
     if len(act) < 15:
         return {"label": "insufficient_data", "onset_time": None}
     at = [t for t, _ in act]
@@ -89,43 +98,36 @@ def classify(ts, vs):
     w = max(6, n // 3)
     early = med(av[:w])
     late = med(av[-w:])
-    sig = max(sig_of(av[:w]), 0.02 * abs(early), 1e-12)
+    sig = max(robust_sigma(av[:w]), 0.02 * abs(early), 1e-12)
     span = at[-1] - at[0]
     tail = med(av[-max(2, n // 8):])
     pi = max(range(n), key=lambda i: av[i])
     peak = av[pi]
     peak_pos = (at[pi] - at[0]) / span if span > 0 else 0.0
 
-    # A mid-series elevation that gives most of itself back is a spike.
+    # A mid-series elevation that gives more than half of itself back is a spike, not a plateau.
     if 0.12 <= peak_pos <= 0.88 and peak > early + 3.5 * sig:
-        gave = (peak - tail) / (peak - early) if peak > early else 0.0
-        if gave > 0.55 and tail < 0.85 * peak:
-            on = first_hold(at, av, early + 0.4 * (peak - early))
+        gave_back = (peak - tail) / (peak - early) if peak > early else 0.0
+        if gave_back > 0.55 and tail < 0.85 * peak:
+            on = departs(at, av, early + 0.4 * (peak - early))
             if on is not None:
                 return {"label": "spike_recovery", "onset_time": on}
 
-    # A real baseline change: big enough against both the level and the noise.
+    # A real upward baseline change: large against the level and against the noise.
     rel = (late - early) / early if early > 0 else 0.0
     z = (late - early) / sig
     if rel > 0.12 and z > 3.4:
-        k = best_split(at, av)
-        on_step = at[k] if k is not None else first_hold(at, av, early + max(2 * sig, 0.15 * early))
-        on_first = first_hold(at, av, early + max(2 * sig, 0.15 * early))
+        thr = early + max(2 * sig, 0.15 * early)
+        k = step_point(at, av)
+        on_step = at[k] if k is not None else departs(at, av, thr)
+        on_first = departs(at, av, thr)
         # A climb keeps moving after it starts; a step moves once and holds.
-        if k is not None:
-            rise = slope_ratio(at[k:], av[k:])
-        else:
-            rise = slope_ratio(at, av)
+        rise = drift_ratio(at[k:], av[k:]) if k is not None else drift_ratio(at, av)
         if rise > 0.45 and on_first is not None:
             return {"label": "sustained_rise", "onset_time": on_first}
         on = on_step if on_step is not None else on_first
         if on is not None:
-            post = [t for t in at if t >= on]
-            pre = [t for t in at if t < on]
-            # Rule C: a departure seen only in the last few readings is not confirmed.
-            if 2 <= len(post) <= 5 and pre and (at[-1] - (pre[-1] + post[0]) / 2.0) < 7:
-                return {"label": "insufficient_data", "onset_time": None}
-            return {"label": "step_stable", "onset_time": on}
+            return tail_gate("step_stable", on, at)
 
     return {"label": "no_change", "onset_time": None}
 
