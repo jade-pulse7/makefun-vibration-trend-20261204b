@@ -115,9 +115,11 @@ def classify(ts, vs):
                 return {"label": "spike_recovery", "onset_time": on}
 
     # A real upward baseline change: large against the level and against the noise.
+    # The z gate sits just under 4 robust sigmas: enough to clear heavy-tailed noise,
+    # low enough to catch a quiet step that a wide noise estimate would hide.
     rel = (late - early) / early if early > 0 else 0.0
     z = (late - early) / sig
-    if rel > 0.12 and z > 3.4:
+    if rel > 0.12 and z > 3.35:
         thr = early + max(2 * sig, 0.15 * early)
         k = step_point(at, av)
         on_step = at[k] if k is not None else departs(at, av, thr)
