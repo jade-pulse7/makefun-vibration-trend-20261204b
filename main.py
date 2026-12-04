@@ -1,4 +1,5 @@
-# vibration-trend: classify a sensor series and place the onset of a real baseline change.
+# vibration-trend: classify a sensor series; place the onset of a real baseline change.
+# Two-authoring passes: heuristics first, then the floor cut and the split/rise decision.
 # Standard library only. Reads /input/<id>.in and writes /output/<id>.out, one JSON line each.
 import json, os, sys
 import statistics as S
