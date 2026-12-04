@@ -75,20 +75,35 @@ def departs(at, av, level, run=4):
     return None
 
 
-def tail_gate(label, onset, at):
-    """One gate for every change label, in the brief's own order.
+def tail_only(post, pre, at):
+    """Rule C: a departure confined to the last two to five active readings.
 
-    Rule C first: a departure that only shows up in the last few readings is not a
-    confirmed change. Then the confirmation window: at least 6 active readings before
-    true onset spanning 10 days, and at least 7 at or after it spanning 14 days.
+    Both times are active timestamps of the full series, as the brief states: the last
+    reading minus the midpoint between the last reading before the departure and the
+    first reading of it.
     """
+    if not pre or not (2 <= len(post) <= 5):
+        return False
+    middle = (pre[-1] + post[0]) / 2.0
+    return (at[-1] - middle) < 7
+
+
+def confirmed(pre, post):
+    """The confirmation window a change must clear to be reported as one.
+
+    Six active readings strictly before onset spanning ten days, and seven at or after
+    it spanning fourteen days. A series short of either is not a confirmation.
+    """
+    if len(pre) < 6 or len(post) < 7:
+        return False
+    return (pre[-1] - pre[0]) >= 10 and (post[-1] - post[0]) >= 14
+
+
+def tail_gate(label, onset, at):
+    """One gate for every change label: rule C first, then the confirmation window."""
     post = [t for t in at if t >= onset]
     pre = [t for t in at if t < onset]
-    if 2 <= len(post) <= 5 and pre and (at[-1] - (pre[-1] + post[0]) / 2.0) < 7:
-        return {"label": "insufficient_data", "onset_time": None}
-    if len(pre) < 6 or len(post) < 7:
-        return {"label": "insufficient_data", "onset_time": None}
-    if (pre[-1] - pre[0]) < 10 or (post[-1] - post[0]) < 14:
+    if tail_only(post, pre, at) or not confirmed(pre, post):
         return {"label": "insufficient_data", "onset_time": None}
     return {"label": label, "onset_time": onset}
 
