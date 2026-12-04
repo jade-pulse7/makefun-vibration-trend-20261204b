@@ -76,10 +76,19 @@ def departs(at, av, level, run=4):
 
 
 def tail_gate(label, onset, at):
-    # Rule C: a departure seen only in the last few readings is not a confirmed change.
+    """One gate for every change label, in the brief's own order.
+
+    Rule C first: a departure that only shows up in the last few readings is not a
+    confirmed change. Then the confirmation window: at least 6 active readings before
+    true onset spanning 10 days, and at least 7 at or after it spanning 14 days.
+    """
     post = [t for t in at if t >= onset]
     pre = [t for t in at if t < onset]
     if 2 <= len(post) <= 5 and pre and (at[-1] - (pre[-1] + post[0]) / 2.0) < 7:
+        return {"label": "insufficient_data", "onset_time": None}
+    if len(pre) < 6 or len(post) < 7:
+        return {"label": "insufficient_data", "onset_time": None}
+    if (pre[-1] - pre[0]) < 10 or (post[-1] - post[0]) < 14:
         return {"label": "insufficient_data", "onset_time": None}
     return {"label": label, "onset_time": onset}
 
@@ -112,7 +121,7 @@ def classify(ts, vs):
         if gave_back > 0.55 and tail < 0.85 * peak:
             on = departs(at, av, early + 0.4 * (peak - early))
             if on is not None:
-                return {"label": "spike_recovery", "onset_time": on}
+                return tail_gate("spike_recovery", on, at)
 
     # A real upward baseline change: large against the level and against the noise.
     # The z gate sits just under 4 robust sigmas: enough to clear heavy-tailed noise,
@@ -127,7 +136,7 @@ def classify(ts, vs):
         # A climb keeps moving after it starts; a step moves once and holds.
         rise = drift_ratio(at[k:], av[k:]) if k is not None else drift_ratio(at, av)
         if rise > 0.45 and on_first is not None:
-            return {"label": "sustained_rise", "onset_time": on_first}
+            return tail_gate("sustained_rise", on_first, at)
         on = on_step if on_step is not None else on_first
         if on is not None:
             return tail_gate("step_stable", on, at)
