@@ -93,6 +93,33 @@ def tail_gate(label, onset, at):
     return {"label": label, "onset_time": onset}
 
 
+def tail_only_departure(at, av):
+    """Rule C: a clear upward departure confined to the last 2-5 active readings.
+
+    The level and its spread come from the leading third of the active readings, so a
+    series whose baseline never moved has a tight threshold; the time test uses the full
+    active timestamps, exactly as the brief states it.
+    """
+    n = len(av)
+    if n < 20:
+        return False
+    head = av[:max(6, n // 3)]
+    base = med(head)
+    sig = max(robust_sigma(head), 0.02 * abs(base), 1e-12)
+    thr = base + max(2.5 * sig, 0.25 * abs(base))
+    last_low = None
+    for i in range(n - 1, -1, -1):
+        if av[i] <= thr:
+            last_low = i
+            break
+    if last_low is None or last_low >= n - 1:
+        return False
+    tail = av[last_low + 1:]
+    if not (2 <= len(tail) <= 5) or any(v <= thr for v in tail):
+        return False
+    return (at[-1] - (at[last_low] + at[last_low + 1]) / 2.0) < 7
+
+
 def classify(ts, vs):
     if not vs:
         return {"label": "insufficient_data", "onset_time": None}
@@ -102,6 +129,9 @@ def classify(ts, vs):
     at = [t for t, _ in act]
     av = [v for _, v in act]
     if at[-1] - at[0] < 14:
+        return {"label": "insufficient_data", "onset_time": None}
+    # Rule C: a departure that lives only in the last few readings is not a change at all.
+    if tail_only_departure(at, av):
         return {"label": "insufficient_data", "onset_time": None}
 
     n = len(av)
@@ -133,9 +163,9 @@ def classify(ts, vs):
         k = step_point(at, av)
         on_step = at[k] if k is not None else departs(at, av, thr)
         on_first = departs(at, av, thr)
-        # A climb keeps moving after it starts; a step moves once and holds.
+        # A climb keeps moving after it starts (0.35 of its level over the segment); a step holds.
         rise = drift_ratio(at[k:], av[k:]) if k is not None else drift_ratio(at, av)
-        if rise > 0.45 and on_first is not None:
+        if rise > 0.35 and on_first is not None:
             return tail_gate("sustained_rise", on_first, at)
         on = on_step if on_step is not None else on_first
         if on is not None:
