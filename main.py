@@ -1,5 +1,10 @@
 # vibration-trend: classify a sensor series; place the onset of a real baseline change.
-# Two-authoring passes: heuristics first, then the floor cut and the split/rise decision.
+#
+# The brief's own order of business is the order here: read the series, drop inactive floor
+# readings, apply rule C (a departure confined to the last few readings is not a change),
+# then decide between a spike that recovers, a real upward baseline change, and no change.
+# A change only stands once it clears the confirmation window around its onset.
+#
 # Standard library only. Reads /input/<id>.in and writes /output/<id>.out, one JSON line each.
 import json, os, sys
 import statistics as S
@@ -9,10 +14,12 @@ OUT_DIR = os.environ.get("MAKEFUN_OUTPUT_DIR", "/output")
 
 
 def med(xs):
+    """Median of a list, or 0.0 when it is empty: every statistic here is robust."""
     return S.median(xs) if xs else 0.0
 
 
 def robust_sigma(xs):
+    """Spread from the median absolute deviation: heavy tails do not inflate it."""
     m = med(xs)
     return 1.4826 * med([abs(x - m) for x in xs])
 
@@ -141,33 +148,45 @@ def two_line_split(at, av):
     if n < 14:
         return None
     x = at
-    sx = [0.0]*(n+1); sy = [0.0]*(n+1); sxx=[0.0]*(n+1); sxy=[0.0]*(n+1)
+    sx = [0.0] * (n + 1)
+    sy = [0.0] * (n + 1)
+    sxx = [0.0] * (n + 1)
+    sxy = [0.0] * (n + 1)
     for i in range(n):
-        xi = x[i] - x[0]; yi = av[i]
-        sx[i+1] = sx[i] + xi; sy[i+1] = sy[i] + yi
-        sxx[i+1] = sxx[i] + xi*xi; sxy[i+1] = sxy[i] + xi*yi
+        xi = x[i] - x[0]
+        yi = av[i]
+        sx[i + 1] = sx[i] + xi
+        sy[i + 1] = sy[i] + yi
+        sxx[i + 1] = sxx[i] + xi * xi
+        sxy[i + 1] = sxy[i] + xi * yi
+
     def sse(a, b_):
         m = b_ - a
         if m < 2:
-            return float('inf')
-        SX = sx[b_]-sx[a]; SY = sy[b_]-sy[a]
-        SXX = sxx[b_]-sxx[a]; SXY = sxy[b_]-sxy[a]
-        den = m*SXX - SX*SX
+            return float("inf")
+        SX = sx[b_] - sx[a]
+        SY = sy[b_] - sy[a]
+        SXX = sxx[b_] - sxx[a]
+        SXY = sxy[b_] - sxy[a]
+        den = m * SXX - SX * SX
         if den <= 1e-12:
-            return float('inf')
-        sl = (m*SXY - SX*SY)/den
-        ic = (SY - sl*SX)/m
+            return float("inf")
+        sl = (m * SXY - SX * SY) / den
+        ic = (SY - sl * SX) / m
         out = 0.0
         for i in range(a, b_):
-            xi = x[i]-x[0]; d = av[i] - (ic + sl*xi)
-            out += d*d
+            xi = x[i] - x[0]
+            d = av[i] - (ic + sl * xi)
+            out += d * d
         return out
-    best = (float('inf'), None)
-    for k in range(6, n-6):
+
+    best = (float("inf"), None)
+    for k in range(6, n - 6):
         c = sse(0, k) + sse(k, n)
         if c < best[0]:
             best = (c, k)
     return at[best[1]] if best[1] is not None else None
+
 
 def classify(ts, vs):
     if not vs:
@@ -245,8 +264,6 @@ def main():
             ans = {"label": "insufficient_data", "onset_time": None}
         with open(os.path.join(OUT_DIR, stem + ".out"), "w", encoding="utf-8") as f:
             f.write(json.dumps(ans) + "\n")
-
-
 
 
 main()
